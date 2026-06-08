@@ -1,0 +1,38 @@
+# Go Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go Test and Profiling
+*.test
+*.out
+*.prof
+
+# C and Kernel Module
+*.o
+*.ko
+*.obj
+*.elf
+*.mod
+*.mod.c
+*.mod.o
+.tmp_versions/
+modules.order
+Module.symvers
+.*.cmd
+.*.flags
+
+# Vscode and Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Specific project binaries
+cronjob/cronjob
+go-daemon/go-daemon
+
+*.log
