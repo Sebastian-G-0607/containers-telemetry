@@ -3,12 +3,23 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"math/rand"
 	"os"
-	"log"
 	"os/exec"
+	"strings"
 	"time"
 )
+
+type ContainerStats struct {
+	Hash         string
+	CPUUsage     float64
+	MemoryUsage  float64
+	RSS          float64
+	VSZ          float64
+	ProcessCount int
+	Processes    []map[string]interface{}
+}
 
 func main() {
 	// levantar servicios con docker compose
@@ -92,14 +103,49 @@ func main() {
 			log.Fatalf("Error al parsear el JSON de /proc/system-processes: %v", err)
 		}
 
-		prettyJSON, err := json.MarshalIndent(dictProcesses, "", "  ")
-		if err != nil {
-			log.Printf("Error al formatear el mapa: %v", err)
-		} else {
-			log.Printf("Información de procesos obtenida:\n%s", string(prettyJSON))
+		groupedContainers := make(map[string]*ContainerStats)
+
+		if processesList, ok := dictProcesses["Processes"].([]interface{}); ok {
+			for _, item := range processesList {
+				proc, ok := item.(map[string]interface{})
+				if !ok {
+					continue
+				}
+
+				isContainer, _ := proc["Container"].(bool)
+				cgroup, _ := proc["Cgroup"].(string)
+
+				if isContainer && strings.HasPrefix(cgroup, "/P1Containers.slice/docker-") {
+					hashPart := strings.TrimPrefix(cgroup, "/P1Containers.slice/docker-")
+					hash := strings.TrimSuffix(hashPart, ".scope")
+
+					cpuUsage, _ := proc["CPU_Usage"].(float64)
+					memUsage, _ := proc["Memory_Usage"].(float64)
+					rss, _ := proc["rss"].(float64)
+					vsz, _ := proc["vsz"].(float64)
+
+					if _, exists := groupedContainers[hash]; !exists {
+						groupedContainers[hash] = &ContainerStats{
+							Hash: hash,
+						}
+					}
+					groupedContainers[hash].CPUUsage += cpuUsage
+					groupedContainers[hash].MemoryUsage += memUsage
+					groupedContainers[hash].RSS += rss
+					groupedContainers[hash].VSZ += vsz
+					groupedContainers[hash].ProcessCount++
+					groupedContainers[hash].Processes = append(groupedContainers[hash].Processes, proc)
+				}
+			}
 		}
 
-		// obtener un número aleatorio entre 20 y 60
+		containersJSON, err := json.MarshalIndent(groupedContainers, "", "  ")
+		if err != nil {
+			log.Printf("Error al formatear contenedores agrupados: %v", err)
+		} else {
+			log.Printf("Contenedores obtenidos:\n%s", string(containersJSON))
+		}
+
 		randomNumber := 20 + rand.Intn(41)
 		time.Sleep(time.Duration(randomNumber) * time.Second)
 	}

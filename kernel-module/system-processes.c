@@ -131,12 +131,12 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
             r_size = get_mm_rss(tsk->mm) << (PAGE_SHIFT - 10);
 
             if (mem_total > 0)
-                pct_mem = (r_size * 1000) / mem_total;
+                pct_mem = (r_size * 1000000) / mem_total; /* Precisión de 4 decimales */
         }
 
         time_total = tsk->utime + tsk->stime;
         if (total_ticks > 0) {
-            pct_cpu = (time_total * 10000) / total_ticks;
+            pct_cpu = (time_total * 1000000) / total_ticks;
             pct_cpu = pct_cpu / num_online_cpus();
         }
 
@@ -156,7 +156,6 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
         char cg_path[256] = "N/A";
         rcu_read_lock();
         if (tsk->cgroups) {
-            // Ahora la función cgroup_path y la variable cg_path no colisionan
             cgroup_path(tsk->cgroups->dfl_cgrp, cg_path, sizeof(cg_path));
         }
         rcu_read_unlock();
@@ -164,18 +163,16 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
         seq_printf(seq_out, "    {\n");
         seq_printf(seq_out, "      \"PID\": %d,\n", tsk->pid);
         seq_printf(seq_out, "      \"Name\": \"%s\",\n", tsk->comm);
-        // seq_printf(seq_out, "      \"Cmdline\": \"%s\",\n", cmd_path ? cmd_path : "N/A");
 
         seq_printf(seq_out, "      \"Cmdline\": \"");
         seq_print_json_string(seq_out, cmd_path ? cmd_path : "N/A");
         seq_printf(seq_out, "\",\n");
 
-        seq_printf(seq_out, "      \"vsz\": %lu,\n", v_size);
-        seq_printf(seq_out, "      \"rss\": %lu,\n", r_size);
-        seq_printf(seq_out, "      \"Memory_Usage\": %lu.%lu,\n", pct_mem / 10, pct_mem % 10);
-        seq_printf(seq_out, "      \"CPU_Usage\": %lu.%02lu,\n", pct_cpu / 100, pct_cpu % 100);
+        seq_printf(seq_out, "      \"vsz\": %lu,\n", v_size);                                               // KB
+        seq_printf(seq_out, "      \"rss\": %lu,\n", r_size);                                               // KB
+        seq_printf(seq_out, "      \"Memory_Usage\": %lu.%04lu,\n", pct_mem / 10000, pct_mem % 10000);      // %
+        seq_printf(seq_out, "      \"CPU_Usage\": %lu.%04lu,\n", pct_cpu / 10000, pct_cpu % 10000);         // %
         seq_printf(seq_out, "      \"Container\": %s,\n", in_container ? "true" : "false");
-        // seq_printf(seq_out, "      \"Cgroup\": \"%s\"\n", cg_path);
 
         seq_printf(seq_out, "      \"Cgroup\": \"");
         seq_print_json_string(seq_out, cg_path);
