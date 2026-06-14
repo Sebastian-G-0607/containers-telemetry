@@ -1,16 +1,83 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"math/rand"
 	"os"
 	"os/exec"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
+
+var ctx = context.Background()
+var rdb *redis.Client
+var totalRAMSent = false
+
+func initValkey() {
+	rdb = redis.NewClient(&redis.Options{
+		Addr:     "localhost:6379",
+		Password: "",
+		DB:       0,
+	})
+
+	_, err := rdb.Ping(ctx).Result()
+	if err != nil {
+		log.Printf("[Valkey] Error al conectar: %v", err)
+	} else {
+		log.Println("[Valkey] Conectado exitosamente a Valkey")
+	}
+}
+
+type MetricsPayload struct {
+	Timestamp  int64                       `json:"timestamp"`
+	Containers map[string]*ContainerStats `json:"containers"`
+}
+
+func cleanup() {
+	log.Println("Realizando limpieza antes de salir...")
+	removeCronJob()
+}
+
+func removeCronJob() {
+	log.Println("Eliminando cronjob...")
+	out, err := exec.Command("crontab", "-l").Output()
+	if err != nil {
+		// Si no hay crontab o hay error, no hacemos nada
+		return
+	}
+
+	lines := strings.Split(string(out), "\n")
+	var newLines []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.Contains(trimmed, "create-five-containers.sh") {
+			newLines = append(newLines, trimmed)
+		}
+	}
+
+	if len(newLines) == 0 {
+		exec.Command("crontab", "-r").Run()
+	} else {
+		newCrontab := strings.Join(newLines, "\n") + "\n"
+		cmd := exec.Command("crontab", "-")
+		cmd.Stdin = strings.NewReader(newCrontab)
+		cmd.Run()
+	}
+	log.Println("Cronjob de contenedores eliminado correctamente.")
+}
+
 
 type ContainerStats struct {
 	Hash         string
@@ -53,7 +120,7 @@ var ThresholdMap = map[string]Thresholds{
 type ContainerToDelete struct {
 	Stats *ContainerStats
 	Type  string
-	Class string // "high" or "low"
+	Class string // "high" o "low"
 	Score float64
 }
 
@@ -119,6 +186,23 @@ func getWeightedScore(c *ContainerStats) float64 {
 }
 
 func main() {
+	// Capturar señales de terminación para limpieza
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigs
+		cleanup()
+		os.Exit(0)
+	}()
+
+	// Ejecutar setenforce 0 al iniciar
+	log.Println("Ejecutando setenforce 0...")
+	if err := exec.Command("sudo", "setenforce", "0").Run(); err != nil {
+		log.Printf("Aviso: No se pudo ejecutar setenforce 0: %v", err)
+	}
+
+	initValkey()
+
 	// levantar servicios con docker compose
 	log.Println("Iniciando servicios con Docker Compose...")
 
@@ -181,23 +265,59 @@ func main() {
 
 	// leer el archivo de proc y guardar la información en valkey
 	for {
-		// leer el archivo de /proc/system-processes
-		processes, err := os.Open("/proc/system-processes")
+		// leer el archivo de proc y guardar la información en valkey
+		processes, err := os.Open("/proc/continfo_pr1_so1_202300694")
 		if err != nil {
-			log.Fatalf("Error al abrir el archivo de /proc/system-processes: %v", err)
+			log.Fatalf("Error al abrir el archivo de /proc/continfo_pr1_so1_202300694: %v", err)
 		}
-		defer processes.Close()
 
 		jsonData, err := io.ReadAll(processes)
+		processes.Close()
 		if err != nil {
-			log.Fatalf("Error al leer el archivo de /proc/system-processes: %v", err)
+			log.Fatalf("Error al leer el archivo de /proc/continfo_pr1_so1_202300694: %v", err)
 		}
 
 		var dictProcesses map[string]interface{}
 
 		err = json.Unmarshal(jsonData, &dictProcesses)
 		if err != nil {
-			log.Fatalf("Error al parsear el JSON de /proc/system-processes: %v", err)
+			log.Fatalf("Error al parsear el JSON de /proc/continfo_pr1_so1_202300694: %v", err)
+		}
+
+		// Enviar Total RAM una sola vez y RAM usada/disponible en cada iteración
+		timestamp := time.Now().Unix()
+		totalRam, _ := dictProcesses["Totalram"].(float64)
+		freeRam, _ := dictProcesses["Freeram"].(float64)
+		usedRam, _ := dictProcesses["Usedram"].(float64)
+
+		if !totalRAMSent && totalRam > 0 {
+			err := rdb.Set(ctx, "ram:total", totalRam, 0).Err()
+			if err != nil {
+				log.Printf("[Valkey] Error al guardar ram:total: %v", err)
+			} else {
+				log.Printf("[Valkey] Total RAM guardado: %.0f KB", totalRam)
+				totalRAMSent = true
+			}
+		}
+
+		streamID := fmt.Sprintf("%d-0", timestamp*1000)
+
+		err = rdb.XAdd(ctx, &redis.XAddArgs{
+			Stream: "ram:used",
+			ID:     streamID,
+			Values: map[string]interface{}{"value": usedRam},
+		}).Err()
+		if err != nil {
+			log.Printf("[Valkey] Error al guardar ram:used en Stream: %v", err)
+		}
+
+		err = rdb.XAdd(ctx, &redis.XAddArgs{
+			Stream: "ram:free",
+			ID:     streamID,
+			Values: map[string]interface{}{"value": freeRam},
+		}).Err()
+		if err != nil {
+			log.Printf("[Valkey] Error al guardar ram:free en Stream: %v", err)
 		}
 
 		groupedContainers := make(map[string]*ContainerStats)
@@ -243,9 +363,66 @@ func main() {
 			log.Printf("Contenedores obtenidos:\n%s", string(containersJSON))
 		}
 
+		// Enviar todos los contenedores en ejecución con sus métricas de forma individualizada (usando XADD)
+		// 1. Limpiar y refrescar el SET de contenedores activos en esta iteración y los rankings
+		rdb.Del(ctx, "containers:active")
+		rdb.Del(ctx, "ranking:cpu")
+		rdb.Del(ctx, "ranking:ram")
+		
+		for hash, c := range groupedContainers {
+			// Registrar hash en el SET de contenedores activos
+			rdb.SAdd(ctx, "containers:active", hash)
+
+			// Registrar tipo del contenedor
+			cType := getContainerType(c)
+			rdb.Set(ctx, fmt.Sprintf("container:%s:type", hash), cType, 1*time.Hour)
+
+			// Registrar en rankings de CPU y RAM (PID:HASH)
+			var pid float64
+			if len(c.Processes) > 0 {
+				pid, _ = c.Processes[0]["PID"].(float64)
+			}
+			rankingMember := fmt.Sprintf("%.0f:%s", pid, hash)
+
+			rdb.ZAdd(ctx, "ranking:cpu", redis.Z{
+				Score:  c.CPUUsage,
+				Member: rankingMember,
+			})
+			rdb.ZAdd(ctx, "ranking:ram", redis.Z{
+				Score:  c.MemoryUsage,
+				Member: rankingMember,
+			})
+
+			// Registrar métricas en Streams individuales
+			rdb.XAdd(ctx, &redis.XAddArgs{
+				Stream: fmt.Sprintf("container:%s:cpu", hash),
+				ID:     streamID,
+				Values: map[string]interface{}{"value": c.CPUUsage},
+			})
+
+			rdb.XAdd(ctx, &redis.XAddArgs{
+				Stream: fmt.Sprintf("container:%s:ram", hash),
+				ID:     streamID,
+				Values: map[string]interface{}{"value": c.MemoryUsage},
+			})
+
+			rdb.XAdd(ctx, &redis.XAddArgs{
+				Stream: fmt.Sprintf("container:%s:rss", hash),
+				ID:     streamID,
+				Values: map[string]interface{}{"value": c.RSS},
+			})
+
+			rdb.XAdd(ctx, &redis.XAddArgs{
+				Stream: fmt.Sprintf("container:%s:vsz", hash),
+				ID:     streamID,
+				Values: map[string]interface{}{"value": c.VSZ},
+			})
+		}
+
 		// eliminar contenedores según el consumo
 		var totalHigh, totalLow int
 		var candidates []ContainerToDelete
+		var deletedContainers []ContainerToDelete
 
 		for _, c := range groupedContainers {
 			cType := getContainerType(c)
@@ -288,6 +465,7 @@ func main() {
 					} else {
 						log.Printf("[Daemon] Contenedor %s eliminado con éxito", cand.Stats.Hash)
 						totalHigh--
+						deletedContainers = append(deletedContainers, cand)
 					}
 				} else {
 					log.Printf("[Daemon] Saltando eliminación del contenedor de alto consumo %s para mantener el mínimo de 2 en ejecución", cand.Stats.Hash)
@@ -302,11 +480,33 @@ func main() {
 					} else {
 						log.Printf("[Daemon] Contenedor %s eliminado con éxito", cand.Stats.Hash)
 						totalLow--
+						deletedContainers = append(deletedContainers, cand)
 					}
 				} else {
 					log.Printf("[Daemon] Saltando eliminación del contenedor de bajo consumo %s para mantener el mínimo de 3 en ejecución", cand.Stats.Hash)
 				}
 			}
+		}
+
+		// Enviar todos los contenedores eliminados en esta iteración con su información completa a un Stream
+		for _, cand := range deletedContainers {
+			rdb.XAdd(ctx, &redis.XAddArgs{
+				Stream: "containers:deleted",
+				ID:     "*", // Auto-generado para que tenga timestamp de milisegundos único
+				Values: map[string]interface{}{
+					"hash":  cand.Stats.Hash,
+					"type":  cand.Type,
+					"class": cand.Class,
+					"score": cand.Score,
+					"cpu":   cand.Stats.CPUUsage,
+					"ram":   cand.Stats.MemoryUsage,
+					"rss":   cand.Stats.RSS,
+					"vsz":   cand.Stats.VSZ,
+				},
+			})
+		}
+		if len(deletedContainers) > 0 {
+			log.Printf("[Valkey] %d contenedores eliminados registrados en Stream", len(deletedContainers))
 		}
 
 		randomNumber := 20 + rand.Intn(41)

@@ -19,13 +19,14 @@
 #include <linux/pid_namespace.h>
 #include <linux/nsproxy.h>
 #include <linux/cgroup.h>
+#include <linux/vmstat.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Eduardo Gutierrez");
 MODULE_DESCRIPTION("Modulo para leer informacion de memoria y CPU en JSON");
 MODULE_VERSION("1.0");
 
-#define SYS_INFO_PROC_NAME "system-processes"
+#define SYS_INFO_PROC_NAME "continfo_pr1_so1_202300694"
 #define MAX_LENGTH_CMDLINE 512
 
 static char *fetch_task_cmdline(struct task_struct *p_task)
@@ -105,10 +106,22 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
     si_meminfo(&mem_info);
     total_ticks = jiffies;
 
+    unsigned long total_kb     = mem_info.totalram << (PAGE_SHIFT - 10);
+    unsigned long free_kb      = mem_info.freeram  << (PAGE_SHIFT - 10);
+    unsigned long cached_kb    = global_node_page_state(NR_FILE_PAGES) << (PAGE_SHIFT - 10);
+    unsigned long slab_reclaim_kb = global_node_page_state(NR_SLAB_RECLAIMABLE_B) >> 10;
+    unsigned long buffers_kb   = mem_info.bufferram << (PAGE_SHIFT - 10);
+
+    unsigned long available_kb = free_kb + cached_kb + slab_reclaim_kb - buffers_kb;
+    if (available_kb > total_kb)
+        available_kb = total_kb;
+
+    unsigned long used_kb = total_kb - available_kb;
+
     seq_printf(seq_out, "{\n");
-    seq_printf(seq_out, "  \"Totalram\": %lu,\n", mem_info.totalram << (PAGE_SHIFT - 10));
-    seq_printf(seq_out, "  \"Freeram\": %lu,\n", mem_info.freeram << (PAGE_SHIFT - 10));
-    seq_printf(seq_out, "  \"Usedram\": %lu,\n", (mem_info.totalram - mem_info.freeram) << (PAGE_SHIFT - 10));
+    seq_printf(seq_out, "  \"Totalram\": %lu,\n", total_kb);
+    seq_printf(seq_out, "  \"Freeram\": %lu,\n", free_kb);
+    seq_printf(seq_out, "  \"Usedram\": %lu,\n", used_kb);
 
     for_each_process(tsk) {
         cnt_procs++;
@@ -120,7 +133,6 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
     for_each_process(tsk) {
         unsigned long v_size = 0;
         unsigned long r_size = 0;
-        unsigned long mem_total = mem_info.totalram << (PAGE_SHIFT - 10);
         unsigned long pct_mem = 0;
         unsigned long pct_cpu = 0;
         unsigned long time_total = 0;
@@ -130,8 +142,8 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
             v_size = tsk->mm->total_vm << (PAGE_SHIFT - 10);
             r_size = get_mm_rss(tsk->mm) << (PAGE_SHIFT - 10);
 
-            if (mem_total > 0)
-                pct_mem = (r_size * 1000000) / mem_total; /* Precisión de 4 decimales */
+            if (total_kb > 0)
+                pct_mem = (r_size * 1000000) / total_kb;
         }
 
         time_total = tsk->utime + tsk->stime;
@@ -168,10 +180,10 @@ static int render_sysinfo(struct seq_file *seq_out, void *data_ptr) {
         seq_print_json_string(seq_out, cmd_path ? cmd_path : "N/A");
         seq_printf(seq_out, "\",\n");
 
-        seq_printf(seq_out, "      \"vsz\": %lu,\n", v_size);                                               // KB
-        seq_printf(seq_out, "      \"rss\": %lu,\n", r_size);                                               // KB
-        seq_printf(seq_out, "      \"Memory_Usage\": %lu.%04lu,\n", pct_mem / 10000, pct_mem % 10000);      // %
-        seq_printf(seq_out, "      \"CPU_Usage\": %lu.%04lu,\n", pct_cpu / 10000, pct_cpu % 10000);         // %
+        seq_printf(seq_out, "      \"vsz\": %lu,\n", v_size);
+        seq_printf(seq_out, "      \"rss\": %lu,\n", r_size);
+        seq_printf(seq_out, "      \"Memory_Usage\": %lu.%04lu,\n", pct_mem / 10000, pct_mem % 10000);
+        seq_printf(seq_out, "      \"CPU_Usage\": %lu.%04lu,\n", pct_cpu / 10000, pct_cpu % 10000);
         seq_printf(seq_out, "      \"Container\": %s,\n", in_container ? "true" : "false");
 
         seq_printf(seq_out, "      \"Cgroup\": \"");
@@ -201,13 +213,13 @@ static const struct proc_ops system_info_ops = {
 
 static int __init init_system_info(void) {
     proc_create(SYS_INFO_PROC_NAME, 0, NULL, &system_info_ops);
-    printk(KERN_INFO "system-processes: modulo cargado\n");
+    printk(KERN_INFO "continfo_pr1_so1_202300694: modulo cargado\n");
     return 0;
 }
 
 static void __exit exit_system_info(void) {
     remove_proc_entry(SYS_INFO_PROC_NAME, NULL);
-    printk(KERN_INFO "system-processes: modulo descargado\n");
+    printk(KERN_INFO "continfo_pr1_so1_202300694: modulo descargado\n");
 }
 
 module_init(init_system_info);
