@@ -27,31 +27,6 @@ El sistema está diseñado bajo una arquitectura híbrida de dos niveles de priv
    - **Valkey:** Una base de datos en memoria (fork de Redis) que almacena el estado activo, los rankings y las series temporales de métricas mediante Redis Streams.
    - **Grafana:** Utiliza el plugin `redis-datasource` para consultar la base de datos Valkey y mostrar tableros dinámicos en tiempo real del uso de CPU, RAM e historial de eliminaciones.
 
-### Diagrama de Arquitectura
-
-```mermaid
-graph TD
-    subgraph Kernel Space (Kernel de Linux)
-        KM[Módulo de Kernel: system-processes.ko] -->|Expone interfaz proc| PF[/proc/continfo_pr1_so1_202300694]
-        Kernel[Kernel Task List / struct task_struct] -->|Lectura directa| KM
-    end
-
-    subgraph User Space (Espacio de Usuario)
-        Daemon[Go Daemon: go-daemon]
-        Cron[Servicio Cron] -->|Ejecuta cada 2 min| CronScript[Script: create-five-containers.sh]
-        CronScript -->|docker run --cgroup-parent| DockerEngine[Docker Engine]
-        
-        Daemon -->|1. Lee JSON de estadísticas| PF
-        Daemon -->|2. Procesa y agrupa métricas| Daemon
-        Daemon -->|3. Escribe métricas, rankings e historial| Valkey[(Base de Datos Valkey)]
-        Daemon -->|4. Aplica políticas y destruye excesos| DockerEngine
-    end
-
-    subgraph Visualización y Monitoreo
-        Grafana[Grafana Dashboard] -->|Consulta periódica| Valkey
-    end
-```
-
 ---
 
 ## 2. Flujo de Ejecución y Secuencia
@@ -120,10 +95,7 @@ Ubicado en el directorio de módulo de kernel (`kernel-module/`). Su propósito 
 - **`init_system_info` / `exit_system_info`:** Funciones de inicialización y salida del módulo. Utilizan `proc_create` para registrar la entrada en `/proc` y `remove_proc_entry` para eliminarla al descargar el módulo.
 - **`render_sysinfo`:** La función crítica que genera el JSON.
   - Utiliza `si_meminfo(&mem_info)` para obtener estadísticas de memoria física en páginas.
-  - Calcula la memoria RAM total, libre y usada. La RAM disponible se deduce mediante:
-    $$\text{Disponible} = \text{Free} + \text{Cached} + \text{SlabReclaimable} - \text{Buffers}$$
-    Y la RAM Usada es la diferencia:
-    $$\text{Usada} = \text{Total} - \text{Disponible}$$
+  - Calcula la memoria RAM total, libre y usada.
   - Recorre la lista de procesos activos usando la macro `for_each_process(tsk)`.
   - Para cada proceso (`task_struct`), calcula:
     - **Uso de Memoria Virtual (vsz) y Física (rss):** Leyendo del descriptor de memoria virtual del proceso `tsk->mm` (`total_vm` y el RSS obtenido vía `get_mm_rss(tsk->mm)`).

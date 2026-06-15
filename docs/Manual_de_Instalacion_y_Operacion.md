@@ -297,3 +297,25 @@ SELinux está en modo *Enforcing* por defecto en sistemas Red Hat. Esto puede bl
 ### 6.5. Error en Systemd: "go-daemon.service: Changing to the requested working directory failed: No such file or directory"
 *   **Causa:** La directiva `WorkingDirectory` en `/etc/systemd/system/go-daemon.service` es incorrecta o no coincide exactamente con la ubicación real del código fuente en su disco.
 *   **Solución:** Confirme la ruta ejecutando `pwd` desde la raíz del proyecto y edite el archivo del servicio con el valor correspondiente.
+
+---
+
+## 7. Anexos: Capturas de Pantalla de Referencia
+
+
+1. **Logs del daemon de Go:**
+   ![Compilación e Inserción de Módulo](/docs/img/compilacion_y_carga.png)
+   ![Logs de contenedores](/docs/img/logs_contenedores.png)
+
+2. **Estado activo (running) del servicio de Systemd:**
+   ![Estado del Daemon en Systemd](/docs/img/estado_servicio_systemd.png)
+
+3. **Salida del proc:**
+   ![Contenedores Activos en Docker](/docs/img/proc.png)
+
+4. **Consulta y auditoría de claves en la base de datos de Valkey:**
+   ![Estructuras de Datos en Valkey](/docs/img/valkey_datos.png)
+
+5. **Tablero y visualización de métricas y streams en Grafana:**
+   ![Métricas en Dashboard de Grafana](/docs/img/grafana_dashboard.png)
+
